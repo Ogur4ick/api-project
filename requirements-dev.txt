@@ -1,0 +1,5 @@
+# Приёмочные тесты, заглушка календаря и линтер
+-r requirements.txt
+pytest>=8.2,<9
+pytest-asyncio>=0.24,<1
+ruff>=0.9,<1

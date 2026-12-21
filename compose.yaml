@@ -1,0 +1,86 @@
+name: meeting-room-booking
+
+services:
+  db:
+    image: postgres:16.4-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-booking}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-booking}
+      POSTGRES_DB: ${POSTGRES_DB:-booking}
+      # pg_isready с паролем не нужен: проверяем только доступность сокета.
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  calendar:
+    build:
+      context: .
+      target: runtime
+    command:
+      ["uvicorn", "stub_calendar.main:app", "--host", "0.0.0.0", "--port", "9000"]
+    ports:
+      - "9000:9000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:9000/control/mode', timeout=2).status == 200 else 1)"
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      target: runtime
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-booking}:${POSTGRES_PASSWORD:-booking}@db:5432/${POSTGRES_DB:-booking}
+      CALENDAR_BASE_URL: http://calendar:9000
+      JWT_SECRET: ${JWT_SECRET:-local-development-secret-change-me}
+      JWT_TTL_MINUTES: ${JWT_TTL_MINUTES:-120}
+      APP_TIMEZONE: ${APP_TIMEZONE:-Europe/Moscow}
+      BOOKING_ACTIVE_LIMIT: ${BOOKING_ACTIVE_LIMIT:-5}
+      PENDING_BOOKING_TTL_MINUTES: ${PENDING_BOOKING_TTL_MINUTES:-15}
+    # Миграции применяются при старте: один шаг, ноль ручных действий.
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    depends_on:
+      db:
+        condition: service_healthy
+      calendar:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=2).status == 200 else 1)"
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 15s
+    restart: unless-stopped
+
+  acceptance-tests:
+    build:
+      context: .
+      target: test
+    profiles: ["tests"]
+    environment:
+      BASE_URL: http://api:8000/api/v1
+      CALENDAR_STUB_URL: http://calendar:9000
+    depends_on:
+      api:
+        condition: service_healthy
+    command: ["python", "-m", "pytest", "tests/acceptance", "-v"]
+
+volumes:
+  pgdata:
